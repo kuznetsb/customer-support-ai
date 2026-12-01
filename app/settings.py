@@ -38,6 +38,12 @@ class VectorStoreSettings(AppBaseSettings):
     collection_name: str = Field(
         default="customer_support_knowledge", validation_alias="PGVECTOR_COLLECTION"
     )
+    relevance_threshold: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+        validation_alias="RETRIEVAL_RELEVANCE_THRESHOLD",
+    )
 
 
 class Settings(AppBaseSettings):

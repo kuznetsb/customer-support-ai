@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 import streamlit as st
 from backend.feedback import save_agent_turn, save_feedback
 from backend.ingestion import ingest_documents
-from backend.retrieval import run_llm
+from backend.workflow import run_graph
 from db.models import Rating
 from exceptions import DocumentIngestionError
 from langchain_core.documents import Document
@@ -26,11 +26,13 @@ def _render_sources(documents: list[Document]) -> None:
         return
 
     with st.expander(f"Sources ({len(documents)})"):
-        for document in documents:
+        for index, document in enumerate(documents, start=1):
             section, separator, content = document.page_content.partition("\n\n")
             if section.startswith("Section: "):
-                st.caption(section)
+                st.caption(f"[S{index}] {section}")
             else:
+                source = document.metadata.get("source", "unknown")
+                st.caption(f"[S{index}] {source}")
                 content = document.page_content
             st.markdown(content if separator else document.page_content)
 
@@ -91,7 +93,7 @@ def render_chat_interface(settings: Settings) -> None:
             with st.spinner("Searching the support knowledge base..."):
                 try:
                     with trace_context() as trace_id:
-                        result = run_llm(prompt, settings)
+                        result = run_graph(prompt, settings)
                 except Exception:
                     logger.exception("Support agent request failed")
                     st.error("The support agent is temporarily unavailable.")
