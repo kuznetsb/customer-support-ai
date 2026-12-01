@@ -33,9 +33,12 @@ The current workflow is:
 2. Markdown headings are preserved as section metadata and context.
 3. Documents are split into chunks and stored in PostgreSQL with PGVector.
 4. Ollama creates embeddings for the chunks.
-5. A user question is passed to the LangChain agent.
-6. The retrieval tool performs a similarity search over the vector store.
-7. The model uses the retrieved context to formulate an answer.
+5. A user question enters a LangGraph workflow with explicit routing for
+   casual conversation, personal account requests, and knowledge-base questions.
+6. Knowledge-base questions retrieve the top four chunks and pass a relevance
+   gate before generation.
+7. The model answers from retrieved context and cites chunks by source label.
+   A citation check allows one repair attempt before the workflow abstains.
 8. The UI displays the answer and the retrieved source chunks.
 9. The answered turn is persisted in PostgreSQL with its session ID, trace ID,
    query, answer, model name, and serialized retrieved context.
@@ -53,8 +56,9 @@ The application is organized into a small layered architecture:
 - **Presentation layer:** `app/main.py` contains the Streamlit page, chat
   state, source rendering, and feedback controls.
 - **Application layer:** `app/backend/ingestion.py` coordinates document
-  loading, Markdown chunking, and vector indexing. `app/backend/retrieval.py`
-  coordinates the LangChain agent and retrieval tool. `app/backend/feedback.py`
+  loading, Markdown chunking, and vector indexing. `app/backend/workflow.py`
+  runs the bounded LangGraph support flow; `app/backend/retrieval.py` retains
+  the legacy agent used as an evaluation baseline. `app/backend/feedback.py`
   persists answered turns and feedback ratings.
 - **Infrastructure layer:** `app/dependencies/vector_store.py` provides
   cached Ollama embedding and PGVector resources. `app/db/session.py` manages
@@ -90,7 +94,8 @@ authentication, authorization, retention, and privacy controls.
 app/
 	backend/
 		ingestion.py       Markdown loading, chunking, and vector indexing
-		retrieval.py       Retrieval tool and LLM agent orchestration
+		retrieval.py       Legacy retrieval agent used as a baseline
+		workflow.py        Bounded LangGraph support workflow
 		feedback.py        Agent-turn and user-rating persistence
 	db/
 		models.py          SQLAlchemy models for turns and feedback
@@ -196,6 +201,7 @@ Ollama URLs inside the app container. The most relevant settings are:
 | `OLLAMA_EMBEDDING_MODEL` | Embedding model used for indexing and search |
 | `OLLAMA_LLM_MODEL` | Chat model used by the agent |
 | `PGVECTOR_COLLECTION` | PGVector collection name, when overridden |
+| `RETRIEVAL_RELEVANCE_THRESHOLD` | Minimum PGVector relevance score before generation (default `0.25`) |
 | `LOG_LEVEL` | Minimum application log level |
 
 Do not commit `.env` or place real credentials in `.env.sample`.
@@ -273,11 +279,13 @@ available and the knowledge base has been ingested:
 uv run python scripts/evaluate.py
 ```
 
-The benchmark in `evals/dataset.json` checks whether the expected knowledge-base
-section appears in the top four retrieved chunks, whether unsupported questions
-receive the configured abstention phrase, and per-question latency. A JSON
-report is written to `evals/results/`, which is ignored by Git. The checks are a
-small regression signal, not a substitute for human review of answer quality.
+The benchmark runs the same cases against the legacy LangChain agent and the
+LangGraph workflow. It reports section hits, reciprocal rank, abstention,
+latency, graph route accuracy, citation validity, and citation repair counts.
+A JSON report is written to `evals/results/`, which is ignored by Git. Running
+the comparison invokes both systems for every case and requires PostgreSQL,
+Ollama, and an ingested knowledge base. These checks are a small regression
+signal, not a substitute for human review of answer quality.
 
 Run the Streamlit application outside Docker when the required PostgreSQL and
 Ollama services are available and the appropriate environment variables are
@@ -331,41 +339,37 @@ docker compose logs --tail=100 app
 	base.
 - Similarity search returns the top matching chunks, which can come from the
 	same source document.
-- The local model may occasionally decide to retrieve context for casual
-	messages such as greetings.
+- The graph uses a small deterministic intent router; unusual phrasings may be
+  routed to the knowledge-base path.
 - There is no authentication or authorization boundary.
 - Conversation and feedback persistence is limited to the current agent-turn
   and rating records; there is no user identity, retention policy, deletion
 	workflow, or production-grade evaluation pipeline yet.
-- The manual benchmark is small and does not assess answer correctness or
-	grounding.
+- The manual benchmark is small and does not assess semantic answer correctness
+  or whether a cited source entails the generated answer.
 - LangSmith tracing is optional and requires valid external credentials.
 
 ## Roadmap
 
-The current agent orchestration uses LangChain's agent abstraction and leaves
-some decisions to the language model. The planned next architectural step is
-to migrate the orchestration to **LangGraph**. This should provide more
-deterministic control over model behavior, including explicit routing for
-casual conversation versus support questions, predictable retrieval steps,
-retry and failure handling, and clearer state transitions.
-
-The LangGraph migration is intended to improve control and observability while
-preserving the current RAG and Streamlit experience.
+The Streamlit app uses a **LangGraph** workflow for deterministic routing,
+retrieval relevance gating, citation validation, one bounded repair attempt,
+and explicit abstention. The previous LangChain agent remains available as a
+baseline in the evaluation script so behavior can be compared on the same
+dataset.
 
 ### Feedback-Driven Evaluation
 
 Users can rate each answer as helpful or unhelpful. Feedback is associated with
 the question, answer, retrieved context, and application trace when available.
-The next step is to use reviewed feedback to improve the benchmark and compare
-future retrieval or orchestration changes.
+Reviewed feedback can be used to improve the benchmark and compare retrieval or
+orchestration changes against the graph baseline.
 
 This can help:
 
 - identify inaccurate, incomplete, or poorly grounded answers;
 - discover gaps and outdated information in the knowledge base;
 - prioritize improvements to prompts, retrieval, chunking, and models;
-- help compare future LangGraph workflows against the current agent behavior.
+- help compare future changes against the current graph and legacy-agent baseline.
 
 Feedback should be collected with appropriate privacy controls and should avoid
 capturing sensitive customer information unnecessarily.
